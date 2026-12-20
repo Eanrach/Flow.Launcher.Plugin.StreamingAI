@@ -4,6 +4,7 @@
     <TargetFramework>net9.0-windows10.0.19041</TargetFramework>
     <AssemblyName>Flow.Launcher.Plugin.StreamingAI</AssemblyName>
     <RootNamespace>Flow.Launcher.Plugin.StreamingAI</RootNamespace>
+    <Version>1.0.1</Version>
     <UseWPF>true</UseWPF>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>

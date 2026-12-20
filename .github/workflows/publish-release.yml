@@ -1,0 +1,114 @@
+name: Publish Release
+
+# Primary trigger: a version tag push. Tag-only avoids a release on every push to
+# main and avoids duplicate releases. workflow_dispatch only rebuilds/re-publishes
+# an *existing* tag given by the `tag` input.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to rebuild and publish (e.g. v1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publish-release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: windows-latest
+    env:
+      DOTNET_NOLOGO: '1'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Set up .NET 9
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Validate tag against plugin.json
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Tag '$env:RELEASE_TAG' must look like v1.0.1 (letters, digits and dots only; no -beta/+metadata)."
+          }
+          $manifest = Get-Content plugin.json -Raw | ConvertFrom-Json
+          if ($env:RELEASE_TAG -cne "v$($manifest.Version)") {
+            throw "Tag '$env:RELEASE_TAG' does not match plugin.json Version '$($manifest.Version)'."
+          }
+          Write-Host "Releasing $env:RELEASE_TAG from $env:GITHUB_SHA"
+
+      - name: Build and publish
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish Flow.Launcher.Plugin.StreamingAI.csproj -c Release -o publish
+          if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed with exit code $LASTEXITCODE" }
+
+      - name: Package and verify flat ZIP
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = 'Flow.Launcher.Plugin.StreamingAI.zip'
+          if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
+          Compress-Archive -Path 'publish\*' -DestinationPath $zip -CompressionLevel Optimal
+
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $archive = [System.IO.Compression.ZipFile]::OpenRead((Resolve-Path $zip))
+          try {
+            $entries = @($archive.Entries | ForEach-Object { $_.FullName -replace '\\', '/' })
+          } finally {
+            $archive.Dispose()
+          }
+          Write-Host "ZIP entries:"
+          $entries | ForEach-Object { Write-Host "  $_" }
+
+          foreach ($required in 'plugin.json', 'icon.png', 'Flow.Launcher.Plugin.StreamingAI.dll') {
+            if ($entries -notcontains $required) { throw "Missing '$required' at the ZIP root." }
+          }
+          if ($entries -notcontains 'Flow.Launcher.Plugin.StreamingAI.deps.json') {
+            Write-Warning 'Flow.Launcher.Plugin.StreamingAI.deps.json not found at ZIP root.'
+          }
+
+          # plugin.json at the ZIP root must carry the same version as the tag.
+          $pluginJson = Get-Content -LiteralPath 'publish/plugin.json' -Raw | ConvertFrom-Json
+          if ("v$($pluginJson.Version)" -cne $env:RELEASE_TAG) {
+            throw "Packaged plugin.json version '$($pluginJson.Version)' does not match tag '$env:RELEASE_TAG'."
+          }
+          if ($pluginJson.Description -match '[\u4e00-\u9fff]') {
+            Write-Warning 'Packaged plugin.json Description still contains Chinese characters.'
+          }
+
+          Get-Item -LiteralPath $zip | Select-Object Name, Length
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Flow.Launcher.Plugin.StreamingAI-${{ env.RELEASE_TAG }}
+          path: Flow.Launcher.Plugin.StreamingAI.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Create or update GitHub release (and upload asset)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Streaming AI Chat ${{ env.RELEASE_TAG }}
+          files: Flow.Launcher.Plugin.StreamingAI.zip
+          fail_on_unmatched_files: true
+          generate_release_notes: true
