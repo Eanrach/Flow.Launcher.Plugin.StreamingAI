@@ -1,5 +1,194 @@
 # Flow.Launcher.Plugin.StreamingAI
 
+A streaming AI chat plugin for Flow Launcher.
+
+Type a question, press Enter, and watch the response appear character by character in the results list. The full response is displayed in the preview panel in real time. Supports multi-turn conversations, generation cancellation, and one-click copying.
+
+The plugin is designed to be **provider-independent**. It supports the OpenAI-compatible `/chat/completions` streaming API (`stream: true` + SSE), allowing you to connect to almost any major AI provider by configuring the endpoint, authentication method, and model name.
+
+It also includes a **native Ollama mode**, which uses Ollama's own `/api/chat` protocol and can automatically discover locally installed models through `/api/tags`.
+
+## Supported Providers
+
+| Provider | Mode | Authentication | Example Endpoint / Base URL |
+| --- | --- | --- | --- |
+| OpenAI | OpenAI Compatible | Bearer | `https://api.openai.com/v1/chat/completions` |
+| Azure OpenAI | OpenAI Compatible | ApiKey (`api-key`) | `https://<res>.openai.azure.com/openai/deployments/<deploy>/chat/completions?api-version=2024-02-15-preview` |
+| DeepSeek | OpenAI Compatible | Bearer | `https://api.deepseek.com/v1/chat/completions` |
+| OpenRouter | OpenAI Compatible | Bearer | `https://openrouter.ai/api/v1/chat/completions` |
+| Groq | OpenAI Compatible | Bearer | `https://api.groq.com/openai/v1/chat/completions` |
+| Ollama (Local) | **Native Ollama** | None | `http://localhost:11434` |
+| Ollama (Local) | OpenAI Compatible | None | `http://localhost:11434/v1/chat/completions` |
+| LM Studio (Local) | OpenAI Compatible | None | `http://localhost:1234/v1/chat/completions` |
+
+Any provider offering an OpenAI-compatible API can be connected by simply entering its endpoint and API key. No code changes are required.
+
+## Native Ollama Mode
+
+Select **Ollama Native** under the Backend Provider setting to enable this mode.
+
+- Uses Ollama's native `POST /api/chat` endpoint with `stream: true`.
+- Reads streaming responses line by line from `message.content`, without relying on Ollama's OpenAI compatibility layer.
+- Authentication is automatically set to None and the API key fields are hidden.
+- Click **Fetch Models from Ollama** to retrieve locally installed models from `{base URL}/api/tags` and populate the model dropdown. You can also enter a custom model name manually.
+- The default base URL is `http://localhost:11434`, which can be changed to support remote Ollama instances or custom ports.
+- Generation parameters are passed through Ollama's `options`, including `temperature` and `num_predict`.
+
+> If you prefer the OpenAI-compatible API, you can also select OpenAI Compatible mode and use `http://localhost:11434/v1/chat/completions` as the endpoint. Both modes are supported. Native mode additionally provides automatic model discovery.
+
+## Build
+
+Requirements:
+
+- .NET 9 SDK
+- Target framework: `net9.0-windows10.0.19041`
+- Flow.Launcher.Plugin 5.3.2
+
+The project has been successfully built and verified.
+
+```powershell
+cd Flow.Launcher.Plugin.StreamingAI
+dotnet build -c Release
+```
+
+Build artifacts are generated in `bin/Release/`. The project has `AppendTargetFrameworkToOutputPath=false`, so no additional framework-specific subdirectory is created.
+
+> Note: The output includes large WinRT dependencies such as `Microsoft.Windows.SDK.NET.dll` and `WinRT.Runtime.dll`. This is expected when targeting `net9.0-windows`. Copy these files together with the plugin.
+
+## Installation
+
+1. Copy all files from `bin/Release/`, including `Flow.Launcher.Plugin.StreamingAI.dll`, `plugin.json`, `icon.png`, and all dependency DLLs, into the following directory:
+
+   ```text
+   %LOCALAPPDATA%\FlowLauncher\Plugins\6E8B4F2A-1C3D-4E5F-9A0B-2D4F6E8C1A3B\
+   ```
+
+   The directory name must match the `ID` specified in `plugin.json`.
+
+2. Restart Flow Launcher using `pm restart` or by exiting and reopening the application from the system tray.
+
+3. Enable **Streaming AI Chat** in the plugin list.
+
+> You can also place the project directly in Flow Launcher's developer plugin directory for hot-reload debugging.
+
+## Usage
+
+- The default action keyword is `ai`. You can customize it in Flow Launcher's plugin settings.
+- Enter `ai Explain quantum computing in one sentence` and press Enter. The response will start streaming directly in the results list, with the full text appearing simultaneously in the preview panel.
+- Press Enter on a response to copy the complete answer. `Ctrl+C` also works.
+- Right-click a result to access:
+  - Copy Full Response
+  - Clear Conversation
+  - Open Settings
+- While generating, click **Stop Generation** to cancel the current request.
+- Click **Regenerate** to resend the same question.
+- Click **Clear Conversation** to reset the conversation context.
+- Multi-turn conversations are supported. Previous messages are automatically included in subsequent requests as conversation context.
+
+## Configuration
+
+Open:
+
+Flow Launcher Settings → Plugins → Streaming AI Chat → Settings
+
+Available settings:
+
+- **Backend Provider:** OpenAI Compatible or Ollama Native. Switching providers automatically shows or hides the relevant configuration fields.
+- **API Endpoint:** Full `/chat/completions` URL for OpenAI-compatible providers.
+- **Authentication Mode:** Bearer, ApiKey, or None. Select None for local models.
+- **API Key:** Used with Bearer or ApiKey authentication. Leave empty when authentication is disabled.
+- **API Key Header Name:** Used in ApiKey mode. For Azure OpenAI, enter `api-key`.
+- **Ollama Base URL:** Base URL for native Ollama connections.
+- **Fetch Models from Ollama:** Automatically discovers locally installed Ollama models.
+- **Model Name:** Select a model from the dropdown or enter one manually, such as `gpt-4o-mini`, `deepseek-chat`, or `llama3.2`.
+- **System Prompt**
+- **Temperature**
+- **Maximum Tokens**
+- **Timeout (Seconds)**
+
+The settings panel also includes a **Test Connection** button, which sends a minimal ping request to verify connectivity. Connection failures and timeouts are reported through a popup with the specific error information.
+
+### Timeout and Error Handling
+
+The plugin implements a dedicated **first-token timeout** mechanism.
+
+If no response data is received within the configured timeout period, the request is automatically terminated. This covers situations such as:
+
+- Unreachable API endpoints.
+- Ollama or other local services not running.
+- Missing or invalid API keys.
+- Network connectivity problems.
+- Unresponsive API services.
+
+Instead of remaining stuck indefinitely at "Waiting for first token", the results list displays a clear error message.
+
+Once the first response chunk arrives, the first-token timeout is automatically disabled. This means longer responses are not incorrectly terminated simply because generation takes additional time.
+
+## Project Structure
+
+```text
+StreamingAI/
+├─ plugin.json                     # Plugin metadata (ID, keyword, entry point)
+├─ Flow.Launcher.Plugin.StreamingAI.csproj
+├─ Main.cs                         # Main plugin logic: streaming UI, conversations, cancellation, context reset, context menu
+├─ Settings.cs                     # Settings model and authentication enums
+├─ ChatService.cs                  # OpenAI-compatible streaming client and SSE parser
+├─ SettingsControl.cs              # WPF settings panel (built entirely in code)
+└─ icon.png
+```
+
+## Implementation Details
+
+### Streaming UI Updates
+
+- Uses a background `HttpClient` with `ResponseHeadersRead` and SSE parsing to process streaming responses incrementally.
+- Extracts `delta.content` from incoming chunks and appends it to a shared `StringBuilder`.
+- A `System.Timers.Timer` throttles UI refreshes to approximately 120 ms, avoiding excessive redraws.
+- Each timer callback dispatches `API.ReQuery()` to the actual UI thread through the captured `SynchronizationContext`.
+
+The UI synchronization context is captured when Flow Launcher invokes the plugin on its UI thread, including calls to `Query`, actions, and context menu handlers. It is stored in `_uiContext` and used by the timer through `_uiContext.Post(ReQuery)`.
+
+**Important:** Do not rely on `Application.Current.Dispatcher`. In the Flow Launcher plugin environment, it can often be `null`, causing UI updates to silently fail and the interface to remain stuck at "Waiting for first token" until another manual `ReQuery` occurs.
+
+Also, avoid using `DispatcherTimer`. If the plugin's `Init` method is invoked from a non-UI thread, the timer may bind to a thread without a running message loop and never tick.
+
+### Multi-Provider Support
+
+The OpenAI-compatible streaming protocol is used as the common integration layer.
+
+The `AuthMode` implementation supports three authentication methods:
+
+- Bearer token authentication.
+- Custom API key header authentication.
+- No authentication.
+
+This allows the same client implementation to support providers with different authentication requirements, including Azure OpenAI and Ollama's OpenAI-compatible API.
+
+### Native Ollama Integration
+
+When `Provider.Ollama` is selected, the plugin switches to Ollama's native `/api/chat` endpoint and uses `/api/tags` to discover available local models.
+
+Generation parameters are mapped to Ollama's native `options` object.
+
+### Timeout and Failure Handling
+
+- `HttpClient.Timeout` is set to infinite.
+- Each request uses its own first-token timeout cancellation token.
+- A timeout is converted into an explicit `TimeoutException` and displayed as an error.
+- User cancellation is handled separately, preventing timeouts from being mistaken for intentional cancellation.
+
+This avoids silent failures and indefinite waiting when an endpoint is unavailable or fails to return the first token.
+
+### Settings Persistence
+
+Settings are persisted using Flow Launcher's built-in JSON storage methods:
+
+- `API.LoadSettingJsonStorage<T>()`
+- `API.SaveSettingJsonStorage<T>()`
+
+
+# Flow.Launcher.Plugin.StreamingAI
+
 一个 **支持流式输出** 的 Flow Launcher AI 对话插件。输入问题 → 回车发送 → 答案在结果列表里**逐字流式刷新**，完整内容实时显示在下方的预览面板，可多轮对话、可停止、可复制。
 
 核心特点是**供应商无关**：基于 OpenAI 兼容的 `/chat/completions` 流式接口（`stream:true` + SSE），通过配置 Endpoint / 鉴权方式 / 模型，即可对接几乎所有主流供应商。此外内置 **Ollama 原生模式**，使用 Ollama 自家的 `/api/chat` 协议并支持从 `/api/tags` **自动发现本地模型**。
